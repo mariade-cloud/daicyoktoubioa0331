@@ -1,0 +1,97 @@
+{
+  "entities": {
+    "Project": {
+      "title": "投标项目",
+      "description": "存储投标项目的核心信息",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "项目名称" },
+        "description": { "type": "string", "description": "项目描述" },
+        "status": { "type": "string", "enum": ["parsing", "outlining", "writing", "completed"], "description": "当前状态" },
+        "progress": { "type": "number", "description": "完成进度百分比" },
+        "ownerId": { "type": "string", "description": "项目创建者UID" },
+        "team": { "type": "array", "items": { "type": "string" }, "description": "团队成员UID列表" },
+        "deadline": { "type": "string", "format": "date", "description": "截止日期" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["name", "status", "ownerId"]
+    },
+    "Clause": {
+      "title": "招标条款",
+      "description": "从招标文件中解析出的关键条款",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string", "description": "所属项目ID" },
+        "type": { "type": "string", "enum": ["废标项", "评分标准", "排他项"] },
+        "content": { "type": "string", "description": "条款内容" },
+        "riskLevel": { "type": "string", "enum": ["high", "medium", "low"] }
+      },
+      "required": ["projectId", "type", "content"]
+    },
+    "Task": {
+      "title": "投标任务",
+      "description": "分配给团队成员的具体编写任务",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string", "description": "所属项目ID" },
+        "title": { "type": "string", "description": "任务标题" },
+        "assigneeId": { "type": "string", "description": "负责人UID" },
+        "status": { "type": "string", "enum": ["todo", "doing", "reviewing", "done"] },
+        "deadline": { "type": "string", "format": "date" }
+      },
+      "required": ["projectId", "title", "assigneeId", "status"]
+    },
+    "Material": {
+      "title": "知识库素材",
+      "description": "存储在知识库中的参考文件信息",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "type": { "type": "string", "enum": ["历史标书", "公司资质", "产品资料", "其他"] },
+        "size": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "url": { "type": "string", "description": "文件存储地址" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["name", "type", "ownerId"]
+    },
+    "Folder": {
+      "title": "知识库文件夹",
+      "description": "存储知识库的层级文件夹信息",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "文件夹名称" },
+        "parentId": { "type": "string", "description": "父文件夹ID，根目录为null" },
+        "ownerId": { "type": "string", "description": "创建者UID" },
+        "permissions": { "type": "array", "items": { "type": "string" }, "description": "有权访问的用户UID列表" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["name", "ownerId"]
+    },
+    "KnowledgeFile": {
+      "title": "知识库文件",
+      "description": "存储在文件夹中的知识库文件",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "文件名" },
+        "folderId": { "type": "string", "description": "所属文件夹ID" },
+        "type": { "type": "string", "enum": ["招标文件", "参考素材", "模板"], "description": "文件类型" },
+        "size": { "type": "string", "description": "文件大小" },
+        "url": { "type": "string", "description": "文件存储地址" },
+        "ownerId": { "type": "string", "description": "上传者UID" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["name", "folderId", "type", "ownerId"]
+    }
+  },
+  "firestore": {
+    "/projects/{projectId}": { "schema": "Project", "description": "项目主集合" },
+    "/projects/{projectId}/clauses/{clauseId}": { "schema": "Clause", "description": "项目关联条款" },
+    "/projects/{projectId}/tasks/{taskId}": { "schema": "Task", "description": "项目关联任务" },
+    "/materials/{materialId}": { "schema": "Material", "description": "全局知识库素材" },
+    "/folders/{folderId}": { "schema": "Folder", "description": "知识库文件夹" },
+    "/knowledge_files/{fileId}": { "schema": "KnowledgeFile", "description": "知识库文件" }
+  }
+}
