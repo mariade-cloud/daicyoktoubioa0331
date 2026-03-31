@@ -35,6 +35,17 @@ const folderPermissions = ref(''); // Comma separated emails/UIDs for demo
 
 const uploadTargetFolderId = ref<string | null>(null);
 const uploadFileType = ref<'招标文件' | '参考素材' | '模板'>('参考素材');
+const uploadTags = ref('');
+
+const activeActionMenuFolderId = ref<string | null>(null);
+
+const toggleActionMenu = (folderId: string) => {
+  activeActionMenuFolderId.value = activeActionMenuFolderId.value === folderId ? null : folderId;
+};
+
+const closeActionMenu = () => {
+  activeActionMenuFolderId.value = null;
+};
 
 onMounted(() => {
   knowledgeStore.fetchFolders();
@@ -45,15 +56,39 @@ watch(currentFolderId, (newId) => {
   knowledgeStore.fetchFilesByFolder(newId as any);
 }, { immediate: true });
 
+const getParentChain = (folderId: string | null) => {
+  const chain: Folder[] = [];
+  let current = knowledgeStore.folders.find(f => f.id === folderId);
+  while (current) {
+    chain.unshift(current);
+    current = current.parentId ? knowledgeStore.folders.find(f => f.id === current.parentId) : null;
+  }
+  return chain;
+};
+
 const currentFolders = computed(() => {
   return knowledgeStore.folders.filter(f => f.parentId === currentFolderId.value);
 });
 
 const currentFiles = computed(() => {
   return knowledgeStore.knowledgeFiles.filter(f => 
-    f.name.toLowerCase().includes(searchQuery.value.toLowerCase())
+    f.name.toLowerCase().includes(searchQuery.value.toLowerCase()) ||
+    f.tags?.some(tag => tag.toLowerCase().includes(searchQuery.value.toLowerCase()))
   );
 });
+
+const currentDepth = computed(() => {
+  if (!currentFolderId.value) return 1;
+  return getParentChain(currentFolderId.value).length + 1;
+});
+
+const getEffectivePermissions = (folder: Folder) => {
+  const chain = folder.parentId ? getParentChain(folder.parentId) : [];
+  const perms = new Set<string>();
+  chain.forEach(f => f.permissions.forEach(p => perms.add(p)));
+  folder.permissions.forEach(p => perms.add(p));
+  return Array.from(perms);
+};
 
 const breadcrumbs = computed(() => {
   const crumbs: { id: string | null, name: string }[] = [{ id: null, name: '根目录' }];
@@ -67,17 +102,109 @@ const breadcrumbs = computed(() => {
     current = knowledgeStore.folders.find(f => f.id === current.parentId);
   }
   
-  return [...crumbs, ...path];
+  const all = [...crumbs, ...path];
+  return all.slice(-3);
 });
 
 const navigateToFolder = (id: string | null) => {
   currentFolderId.value = id;
 };
 
+const expandedFolders = ref<Set<string>>(new Set());
+
+const toggleFolderExpand = (folderId: string) => {
+  if (expandedFolders.value.has(folderId)) {
+    expandedFolders.value.delete(folderId);
+  } else {
+    expandedFolders.value.add(folderId);
+  }
+};
+
+const buildTree = () => {
+  const lookup = new Map<string, (Folder & { children: Folder[] })>();
+  knowledgeStore.folders.forEach(f => lookup.set(f.id, { ...f, children: [] }));
+
+  const roots: (Folder & { children: Folder[] })[] = [];
+  for (const folder of lookup.values()) {
+    if (folder.parentId) {
+      const parent = lookup.get(folder.parentId);
+      if (parent) parent.children.push(folder);
+    } else {
+      roots.push(folder);
+    }
+  }
+  return roots;
+};
+
+const folderTree = computed(() => buildTree());
+
+const rootFolders = computed(() => knowledgeStore.folders.filter(f => !f.parentId));
+const childMap = computed(() => {
+  const map = new Map<string, Folder[]>();
+  knowledgeStore.folders.forEach(f => {
+    if (f.parentId) {
+      const list = map.get(f.parentId) || [];
+      list.push(f);
+      map.set(f.parentId, list);
+    }
+  });
+  return map;
+});
+
+const openCreateChildModal = (folder: Folder | null) => {
+  selectedFolder.value = folder;
+  showCreateFolderModal.value = true;
+};
+
+const showRenameFolderModal = ref(false);
+const showMoveFolderModal = ref(false);
+const moveTargetFolderId = ref<string | null>(null);
+
+const openRenameModal = (folder: Folder) => {
+  selectedFolder.value = folder;
+  newFolderName.value = folder.name;
+  showRenameFolderModal.value = true;
+};
+
+const handleRenameFolder = async () => {
+  if (!selectedFolder.value || !newFolderName.value.trim()) return;
+  await knowledgeStore.renameFolder(selectedFolder.value.id, newFolderName.value.trim());
+  selectedFolder.value = null;
+  newFolderName.value = '';
+  showRenameFolderModal.value = false;
+};
+
+const openMoveModal = (folder: Folder) => {
+  selectedFolder.value = folder;
+  moveTargetFolderId.value = folder.parentId;
+  showMoveFolderModal.value = true;
+};
+
+const handleMoveFolder = async () => {
+  if (!selectedFolder.value) return;
+  try {
+    await knowledgeStore.moveFolder(selectedFolder.value.id, moveTargetFolderId.value || null);
+    selectedFolder.value = null;
+    moveTargetFolderId.value = null;
+    showMoveFolderModal.value = false;
+  } catch (error) {
+    alert(error instanceof Error ? error.message : '移动失败');
+  }
+};
+
 const handleCreateFolder = async () => {
   if (!newFolderName.value.trim()) return;
-  await knowledgeStore.createFolder(newFolderName.value, currentFolderId.value);
+
+  const parentId = selectedFolder.value ? selectedFolder.value.id : currentFolderId.value;
+  const depth = parentId ? getParentChain(parentId).length + 1 : 1;
+  if (depth > 3) {
+    alert('最深只能创建到 3 级文件夹');
+    return;
+  }
+
+  await knowledgeStore.createFolder(newFolderName.value, parentId);
   newFolderName.value = '';
+  selectedFolder.value = null;
   showCreateFolderModal.value = false;
 };
 
@@ -105,15 +232,19 @@ const handleFileUpload = async (e: Event) => {
     return;
   }
 
+  const tags = uploadTags.value.split(',').map(t => t.trim()).filter(Boolean);
+
   for (const file of Array.from(files)) {
     await knowledgeStore.uploadFile({
       name: file.name,
       folderId: targetId,
       type: uploadFileType.value,
       size: (file.size / 1024 / 1024).toFixed(2) + ' MB',
-      url: '#' // Mock URL
+      url: '#', // Mock URL
+      tags
     });
   }
+  uploadTags.value = '';
   showUploadModal.value = false;
 };
 
@@ -185,95 +316,135 @@ const openGlobalUpload = () => {
       </div>
     </div>
 
-    <!-- Content Grid -->
+    <!-- Content Layout -->
     <div v-if="knowledgeStore.isLoading" class="py-20 flex flex-col items-center justify-center text-gray-400">
       <Loader2 class="animate-spin mb-4" :size="40" />
       <p class="font-medium">同步云端数据...</p>
     </div>
 
-    <div v-else class="space-y-8">
-      <!-- Folders Section -->
-      <div v-if="currentFolders.length > 0">
-        <h2 class="text-xs font-black text-gray-400 uppercase tracking-widest mb-4 px-1">文件夹 ({{ currentFolders.length }})</h2>
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div 
-            v-for="folder in currentFolders" 
-            :key="folder.id"
-            class="group bg-white p-4 rounded-2xl border border-indigo-50 shadow-sm hover:shadow-md hover:-translate-y-1 transition-all cursor-pointer relative"
-            @click="navigateToFolder(folder.id)"
-          >
-            <div class="flex items-start justify-between mb-3">
-              <div class="w-12 h-12 bg-indigo-50 rounded-xl flex items-center justify-center text-indigo-600 group-hover:bg-indigo-600 group-hover:text-white transition-colors">
-                <FolderIcon :size="24" />
-              </div>
-              <div class="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                <button 
-                  @click.stop="openPermissionsModal(folder)"
-                  class="p-2 text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-all"
-                  title="分配权限"
-                >
-                  <Users :size="16" />
-                </button>
-                <button 
-                  @click.stop="knowledgeStore.deleteFolder(folder.id)"
-                  class="p-2 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-all"
-                >
-                  <Trash2 :size="16" />
-                </button>
-              </div>
-            </div>
-            <h3 class="font-bold text-gray-900 truncate">{{ folder.name }}</h3>
-            <p class="text-[10px] font-bold text-gray-400 mt-1 uppercase tracking-wider">
-              {{ folder.permissions.length }} 位成员有权访问
-            </p>
-          </div>
+    <div v-else class="flex gap-6">
+      <!-- 左区：树形结构 + 操作 -->
+      <aside @click="closeActionMenu" class="w-[280px] bg-white border border-indigo-50 rounded-2xl shadow-sm p-4 h-[calc(100vh-220px)] overflow-y-auto">
+        <div class="flex items-center justify-between mb-4">
+          <h2 class="text-base font-black text-gray-900">知识库目录</h2>
+          <button @click="showCreateFolderModal = true" class="text-xs font-bold text-indigo-600">+ 新建</button>
         </div>
-      </div>
+        <div class="relative mb-4">
+          <Search class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-300" :size="16" />
+          <input v-model="searchQuery" type="text" placeholder="搜索文件夹" class="w-full pl-10 pr-3 py-2 bg-gray-50 border border-indigo-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-300" />
+        </div>
+        <div class="space-y-2">
+          <template v-for="folder in rootFolders" :key="folder.id">
+            <div class="border border-indigo-100 rounded-lg px-3 py-2">
+              <div class="flex items-center justify-between gap-2 relative">
+                <div class="flex items-center gap-2">
+                  <button @click="toggleFolderExpand(folder.id)" class="w-5 h-5 rounded border text-xs">{{ expandedFolders.has(folder.id) ? '-' : '+' }}</button>
+                  <button @click="navigateToFolder(folder.id)" class="text-sm font-medium text-gray-700 hover:text-indigo-600">{{ folder.name }}</button>
+                </div>
+                <div class="relative">
+                  <button @click.stop="toggleActionMenu(folder.id)" class="p-1 rounded-full hover:bg-slate-100">
+                    <MoreVertical class="text-gray-500" :size="14" />
+                  </button>
+                  <transition name="fade">
+                    <div v-if="activeActionMenuFolderId === folder.id" class="absolute right-0 top-8 w-44 bg-white border border-indigo-100 rounded-xl shadow-lg z-50" @click.stop>
+                      <button @click.stop="openCreateChildModal(folder); closeActionMenu()" class="w-full text-left px-3 py-2 hover:bg-indigo-50 text-indigo-600 font-medium">新建子文件夹</button>
+                      <button @click.stop="openRenameModal(folder); closeActionMenu()" class="w-full text-left px-3 py-2 hover:bg-gray-50">重命名</button>
+                      <button @click.stop="openMoveModal(folder); closeActionMenu()" class="w-full text-left px-3 py-2 hover:bg-gray-50">移动到</button>
+                      <button @click.stop="openPermissionsModal(folder); closeActionMenu()" class="w-full text-left px-3 py-2 hover:bg-gray-50">权限设置</button>
+                      <button @click.stop="if (confirm('确定删除文件夹及其所有子项？')) { knowledgeStore.deleteFolder(folder.id); closeActionMenu(); }" class="w-full text-left px-3 py-2 hover:bg-red-50 text-red-500">删除</button>
+                    </div>
+                  </transition>
+                </div>
+              </div>
+              <ul v-if="expandedFolders.has(folder.id)" class="pl-4 mt-2 space-y-2">
+                <li v-for="sub in childMap.get(folder.id) || []" :key="sub.id">
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-1">
+                      <button @click="toggleFolderExpand(sub.id)" class="w-4 h-4 rounded border text-xs">{{ expandedFolders.has(sub.id) ? '-' : '+' }}</button>
+                      <button @click="navigateToFolder(sub.id)" class="text-sm text-gray-700 hover:text-indigo-600">{{ sub.name }}</button>
+                    </div>
+                    <div class="relative">
+                      <button @click.stop="toggleActionMenu(sub.id)" class="p-1 rounded-full hover:bg-slate-100">
+                        <MoreVertical class="text-gray-500" :size="14" />
+                      </button>
+                      <transition name="fade">
+                        <div v-if="activeActionMenuFolderId === sub.id" class="absolute right-0 top-7 w-44 bg-white border border-indigo-100 rounded-xl shadow-lg z-50" @click.stop>
+                          <button @click.stop="openCreateChildModal(sub); closeActionMenu()" class="w-full text-left px-3 py-2 hover:bg-indigo-50 text-indigo-600 font-medium">新建子文件夹</button>
+                          <button @click.stop="openRenameModal(sub); closeActionMenu()" class="w-full text-left px-3 py-2 hover:bg-gray-50">重命名</button>
+                          <button @click.stop="openMoveModal(sub); closeActionMenu()" class="w-full text-left px-3 py-2 hover:bg-gray-50">移动到</button>
+                          <button @click.stop="openPermissionsModal(sub); closeActionMenu()" class="w-full text-left px-3 py-2 hover:bg-gray-50">权限设置</button>
+                          <button @click.stop="if (confirm('确定删除文件夹及其所有子项？')) { knowledgeStore.deleteFolder(sub.id); closeActionMenu(); }" class="w-full text-left px-3 py-2 hover:bg-red-50 text-red-500">删除</button>
+                        </div>
+                      </transition>
+                    </div>
+                  </div>
+                  <ul v-if="expandedFolders.has(sub.id)" class="pl-4 mt-1 space-y-1">
+                    <li v-for="sub2 in childMap.get(sub.id) || []" :key="sub2.id" class="flex items-center justify-between text-xs text-gray-600 relative">
+                      <button @click="navigateToFolder(sub2.id)">- {{ sub2.name }}</button>
+                      <div class="relative">
+                        <button @click.stop="toggleActionMenu(sub2.id)" class="p-1 rounded-full hover:bg-slate-100">
+                          <MoreVertical class="text-gray-500" :size="14" />
+                        </button>
+                        <transition name="fade">
+                          <div v-if="activeActionMenuFolderId === sub2.id" class="absolute right-0 top-6 w-44 bg-white border border-indigo-100 rounded-xl shadow-lg z-50" @click.stop>
+                            <button @click.stop="openCreateChildModal(sub2); closeActionMenu()" class="w-full text-left px-3 py-2 hover:bg-indigo-50 text-indigo-600 font-medium">新建子文件夹</button>
+                            <button @click.stop="openRenameModal(sub2); closeActionMenu()" class="w-full text-left px-3 py-2 hover:bg-gray-50">重命名</button>
+                            <button @click.stop="openMoveModal(sub2); closeActionMenu()" class="w-full text-left px-3 py-2 hover:bg-gray-50">移动到</button>
+                            <button @click.stop="openPermissionsModal(sub2); closeActionMenu()" class="w-full text-left px-3 py-2 hover:bg-gray-50">权限设置</button>
+                            <button @click.stop="if (confirm('确定删除文件夹及其所有子项？')) { knowledgeStore.deleteFolder(sub2.id); closeActionMenu(); }" class="w-full text-left px-3 py-2 hover:bg-red-50 text-red-500">删除</button>
+                          </div>
+                        </transition>
+                      </div>
+                    </li>
+                  </ul>
+                </li>
+              </ul>
+            </div>
+          </template>
+        </div>
+      </aside>
 
-      <!-- Files Section -->
-      <div>
-        <h2 class="text-xs font-black text-gray-400 uppercase tracking-widest mb-4 px-1">文件 ({{ currentFiles.length }})</h2>
-        <div v-if="currentFiles.length === 0" class="py-12 bg-white border border-dashed border-indigo-100 rounded-[2rem] flex flex-col items-center justify-center text-gray-400">
-          <FileText class="mb-4 opacity-20" :size="48" />
-          <p class="font-medium">当前目录下暂无文件</p>
-          <button 
-            v-if="currentFolderId"
-            @click="openGlobalUpload"
-            class="mt-4 text-indigo-600 font-bold hover:underline"
-          >
-            立即上传
-          </button>
-        </div>
-        
-        <div v-else class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          <div v-for="file in currentFiles" :key="file.id" class="bg-white p-5 rounded-2xl border border-indigo-50 shadow-sm hover:shadow-lg transition-all group">
-            <div class="flex items-start justify-between mb-4">
-              <div class="w-12 h-12 bg-indigo-50 rounded-xl flex items-center justify-center text-indigo-600">
-                <FileText :size="24" />
-              </div>
-              <div class="flex items-center gap-1">
-                <button class="p-2 text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-all">
-                  <Download :size="16" />
-                </button>
-                <button 
-                  @click="knowledgeStore.deleteFile(file.id)"
-                  class="p-2 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-all"
-                >
-                  <Trash2 :size="16" />
-                </button>
-              </div>
-            </div>
-            
-            <h3 class="font-bold text-gray-900 mb-1 truncate">{{ file.name }}</h3>
-            <div class="flex items-center justify-between mt-4">
-              <span class="px-2.5 py-0.5 bg-indigo-50 text-indigo-600 text-[10px] font-bold uppercase tracking-wider rounded-full">
-                {{ file.type }}
-              </span>
-              <p class="text-[10px] font-bold text-gray-400 uppercase tracking-widest">{{ file.size }} • {{ formatTime(file.createdAt) }}</p>
-            </div>
+      <!-- 右区：文件列表 -->
+      <section class="flex-1 bg-white border border-indigo-50 rounded-2xl shadow-sm p-6 overflow-auto h-[calc(100vh-220px)]">
+        <div class="flex items-center justify-between mb-6">
+          <div>
+            <h2 class="text-lg font-black">文件列表</h2>
+            <p class="text-sm text-gray-500">当前路径：{{ breadcrumbs.map(b => b.name).join(' / ') }}</p>
           </div>
+          <button @click="openGlobalUpload" class="px-4 py-2 bg-indigo-600 text-white rounded-xl text-sm font-bold hover:bg-indigo-700">上传素材</button>
         </div>
-      </div>
+
+        <div class="overflow-x-auto">
+          <table class="min-w-full text-left text-sm border-separate border-spacing-y-3">
+            <thead>
+              <tr>
+                <th class="py-3 px-4 font-black text-gray-600">文件名</th>
+                <th class="py-3 px-4 font-black text-gray-600">标签</th>
+                <th class="py-3 px-4 font-black text-gray-600">大小</th>
+                <th class="py-3 px-4 font-black text-gray-600">上传时间</th>
+                <th class="py-3 px-4 font-black text-gray-600">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="file in currentFiles" :key="file.id" class="bg-white border rounded-xl">
+                <td class="py-3 px-4 font-medium text-gray-800">{{ file.name }}</td>
+                <td class="py-3 px-4">
+                  <span v-for="tag in file.tags || []" :key="file.id+tag" class="inline-block px-2 py-1 mr-1 bg-indigo-50 text-indigo-600 text-xs rounded-full">{{ tag }}</span>
+                </td>
+                <td class="py-3 px-4 text-gray-600">{{ file.size }}</td>
+                <td class="py-3 px-4 text-gray-600">{{ formatTime(file.createdAt) }}</td>
+                <td class="py-3 px-4">
+                  <button class="text-indigo-600 mr-2">下载</button>
+                  <button @click="knowledgeStore.deleteFile(file.id)" class="text-red-500">删除</button>
+                </td>
+              </tr>
+              <tr v-if="currentFiles.length === 0">
+                <td colspan="5" class="py-10 text-center text-gray-400">当前目录暂无文件，点击“上传素材”进行添加。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
     </div>
 
     <!-- Create Folder Modal -->
@@ -295,6 +466,7 @@ const openGlobalUpload = () => {
               class="w-full px-4 py-3 bg-gray-50 border border-gray-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium"
             />
           </div>
+          <p class="text-xs text-gray-400 mb-2">当前层级：{{ currentDepth }}，最多 3 级</p>
           <button 
             @click="handleCreateFolder"
             class="w-full py-4 bg-indigo-600 text-white rounded-xl font-bold hover:bg-indigo-700 transition-all shadow-lg shadow-indigo-100"
@@ -329,6 +501,59 @@ const openGlobalUpload = () => {
             class="w-full py-4 bg-indigo-600 text-white rounded-xl font-bold hover:bg-indigo-700 transition-all shadow-lg shadow-indigo-100"
           >
             保存设置
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Rename Modal -->
+    <div v-if="showRenameFolderModal" class="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+      <div class="bg-white rounded-[2rem] w-full max-w-md p-8 shadow-2xl">
+        <div class="flex items-center justify-between mb-6">
+          <h3 class="text-xl font-bold text-gray-900">重命名文件夹</h3>
+          <button @click="showRenameFolderModal = false" class="text-gray-400 hover:text-gray-600">
+            <X :size="24" />
+          </button>
+        </div>
+        <div class="space-y-4">
+          <div>
+            <label class="block text-xs font-bold text-gray-400 uppercase tracking-widest mb-2">新名称</label>
+            <input 
+              v-model="newFolderName"
+              type="text"
+              class="w-full px-4 py-3 bg-gray-50 border border-gray-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium text-sm"
+            />
+          </div>
+          <button 
+            @click="handleRenameFolder"
+            class="w-full py-4 bg-indigo-600 text-white rounded-xl font-bold hover:bg-indigo-700 transition-all shadow-lg shadow-indigo-100"
+          >
+            确定重命名
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Move Modal -->
+    <div v-if="showMoveFolderModal" class="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+      <div class="bg-white rounded-[2rem] w-full max-w-md p-8 shadow-2xl">
+        <div class="flex items-center justify-between mb-6">
+          <h3 class="text-xl font-bold text-gray-900">移动文件夹</h3>
+          <button @click="showMoveFolderModal = false" class="text-gray-400 hover:text-gray-600">
+            <X :size="24" />
+          </button>
+        </div>
+        <div class="space-y-4">
+          <label class="block text-xs font-bold text-gray-400 uppercase tracking-widest mb-2">目标目录</label>
+          <select v-model="moveTargetFolderId" class="w-full px-4 py-3 bg-gray-50 border border-gray-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium text-sm">
+            <option :value="null">根目录</option>
+            <option v-for="f in knowledgeStore.folders" :key="f.id" :value="f.id">{{ f.name }}</option>
+          </select>
+          <button 
+            @click="handleMoveFolder"
+            class="w-full py-4 bg-indigo-600 text-white rounded-xl font-bold hover:bg-indigo-700 transition-all shadow-lg shadow-indigo-100"
+          >
+            确定移动
           </button>
         </div>
       </div>
@@ -371,6 +596,16 @@ const openGlobalUpload = () => {
                 {{ type }}
               </button>
             </div>
+          </div>
+
+          <div>
+            <label class="block text-xs font-bold text-gray-400 uppercase tracking-widest mb-2">文件标签 (逗号分隔)</label>
+            <input
+              v-model="uploadTags"
+              type="text"
+              placeholder="例如：合同, 立项, 标书"
+              class="w-full px-4 py-3 bg-gray-50 border border-gray-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 font-medium text-sm"
+            />
           </div>
 
           <div class="border-2 border-dashed border-indigo-100 rounded-2xl p-8 flex flex-col items-center justify-center gap-3 hover:bg-indigo-50/50 transition-all cursor-pointer relative group">
